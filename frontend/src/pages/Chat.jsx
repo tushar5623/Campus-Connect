@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useWebRTC } from '../hooks/useWebRTC';
 import { useChatSocket } from '../hooks/useChatSocket';
@@ -12,10 +12,9 @@ import { ReportModal } from '../components/modals/ReportModal';
 
 const Chat = () => {
   const navigate = useNavigate();
-  const [dummyState, setDummyState] = useState(0); // Trigger re-render if needed
   
   // Custom hooks
-  const webRTC = useWebRTC(null, null);
+  const webRTC = useWebRTC();
   const chat = useChatSocket(webRTC);
 
   // Derive user name

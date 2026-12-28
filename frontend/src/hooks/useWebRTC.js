@@ -1,8 +1,13 @@
 import { useState, useRef } from 'react';
 import socket from '../socket';
 
-const rtcConfig = {
-  iceServers: [
+const env = import.meta.env || {};
+
+// STUN only discovers public addresses. Peers behind mobile carrier CGNAT or
+// symmetric NAT can only connect through a TURN relay, which is configured per
+// deployment via VITE_TURN_URL / VITE_TURN_USERNAME / VITE_TURN_CREDENTIAL.
+const buildIceServers = () => {
+  const servers = [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
     { urls: 'stun:stun2.l.google.com:19302' },
@@ -10,7 +15,20 @@ const rtcConfig = {
     { urls: 'stun:stun4.l.google.com:19302' },
     { urls: 'stun:stun.services.mozilla.com' },
     { urls: 'stun:global.stun.twilio.com:3478' },
-    // TURN relay servers — required for mobile carrier NAT (4G/5G CGNAT/symmetric NAT)
+  ];
+
+  if (env.VITE_TURN_URL) {
+    servers.push({
+      urls: env.VITE_TURN_URL,
+      username: env.VITE_TURN_USERNAME,
+      credential: env.VITE_TURN_CREDENTIAL,
+    });
+    return servers;
+  }
+
+  // No TURN credentials configured — keep the free relay so mobile users behind
+  // carrier NAT can still connect instead of losing the relay entirely.
+  servers.push(
     {
       urls: 'turn:openrelay.metered.ca:80',
       username: 'openrelayproject',
@@ -25,12 +43,17 @@ const rtcConfig = {
       urls: 'turn:openrelay.metered.ca:443?transport=tcp',
       username: 'openrelayproject',
       credential: 'openrelayproject',
-    },
-  ],
+    }
+  );
+  return servers;
+};
+
+const rtcConfig = {
+  iceServers: buildIceServers(),
   iceCandidatePoolSize: 10,
 };
 
-export const useWebRTC = (appState, roomId) => {
+export const useWebRTC = () => {
   const [isMicOn, setIsMicOn] = useState(true);
   const [isCameraOn, setIsCameraOn] = useState(true);
   const [isRemoteStreamReady, setIsRemoteStreamReady] = useState(false);
@@ -194,7 +217,6 @@ export const useWebRTC = (appState, roomId) => {
       peerConnectionRef.current.close();
       peerConnectionRef.current = null;
     }
-    pendingIceCandidatesRef.current = [];
     setIsRemoteStreamReady(false);
     if (remoteVideoRef.current) {
       remoteVideoRef.current.srcObject = null;
@@ -213,6 +235,11 @@ export const useWebRTC = (appState, roomId) => {
 
   const cleanupVideoCall = ({ stopCamera = true } = {}) => {
     closePeerConnection();
+    // Candidates belong to a single call, so a new call starts from a clean
+    // buffer. This is deliberately NOT done in closePeerConnection: that also
+    // runs when the peer is rebuilt inside a live call, and clearing there
+    // discarded every candidate that arrived while the camera was starting.
+    pendingIceCandidatesRef.current = [];
     if (stopCamera) stopLocalMedia();
     setVideoError('');
   };
@@ -238,13 +265,19 @@ export const useWebRTC = (appState, roomId) => {
     };
 
     peer.ontrack = (event) => {
-      const [remoteStream] = event.streams;
-      if (remoteStream) {
-        remoteStreamRef.current = remoteStream;
-        attachRemoteStream(remoteStream);
-        setIsRemoteStreamReady(true);
-        console.log('[WebRTC] ✅ Remote stream received and attached.');
+      // Not every browser fills event.streams (Safari and some Android WebViews
+      // deliver tracks with an empty array), so fall back to building the remote
+      // stream from the track itself instead of leaving the element black.
+      let remoteStream = event.streams?.[0] || remoteStreamRef.current;
+      if (!remoteStream) remoteStream = new MediaStream();
+      if (!remoteStream.getTracks().some((track) => track.id === event.track.id)) {
+        remoteStream.addTrack(event.track);
       }
+
+      remoteStreamRef.current = remoteStream;
+      attachRemoteStream(remoteStream);
+      setIsRemoteStreamReady(remoteStream.getTracks().length > 0);
+      console.log('[WebRTC] ✅ Remote stream received and attached.');
     };
 
     peer.onconnectionstatechange = () => {
@@ -277,8 +310,28 @@ export const useWebRTC = (appState, roomId) => {
   };
 
   const handleVideoOffer = async ({ offer }, currentRoomId) => {
+    if (!currentRoomId) {
+      throw new Error('Incoming video offer is missing its room id.');
+    }
+
     await ensureLocalStream();
-    const peer = createPeerConnection(currentRoomId);
+
+    // Reuse the peer connection opened when the match was announced instead of
+    // rebuilding it. Rebuilding closes it, which used to discard the ICE
+    // candidates that arrived while this side was still waiting for the camera,
+    // so ICE had nothing to check and the call stalled at "connecting".
+    let peer = peerConnectionRef.current;
+    if (!peer || peer.signalingState === 'closed') {
+      peer = createPeerConnection(currentRoomId);
+    } else {
+      const localStream = localStreamRef.current;
+      const senders = peer.getSenders();
+      localStream?.getTracks().forEach((track) => {
+        const alreadySending = senders.some((sender) => sender.track?.id === track.id);
+        if (!alreadySending) peer.addTrack(track, localStream);
+      });
+    }
+
     await peer.setRemoteDescription(new RTCSessionDescription(offer));
     await addPendingIceCandidates(peer);
 
@@ -289,7 +342,10 @@ export const useWebRTC = (appState, roomId) => {
 
   const handleVideoAnswer = async ({ answer }) => {
     const peer = peerConnectionRef.current;
-    if (!peer) return;
+    if (!peer || peer.signalingState === 'closed') return;
+    // An answer is only valid while we are still waiting for one.
+    if (peer.signalingState !== 'have-local-offer') return;
+
     await peer.setRemoteDescription(new RTCSessionDescription(answer));
     await addPendingIceCandidates(peer);
   };

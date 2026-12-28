@@ -50,6 +50,9 @@ export const useChatSocket = (webRTC) => {
         setAppState('videoChatting');
         setMessages([]);
         webRTC.setVideoError('');
+        // A new call starts from a clean ICE buffer, but keep the camera that is
+        // already being acquired by startVideoMatching.
+        webRTC.cleanupVideoCall({ stopCamera: false });
 
         console.log('📹 [VIDEO] Acquiring local stream...');
         await webRTC.ensureLocalStream();
@@ -77,9 +80,11 @@ export const useChatSocket = (webRTC) => {
       }
     };
 
-    const onVideoOffer = async ({ offer }) => {
+    const onVideoOffer = async ({ offer, roomId: offerRoomId }) => {
       try {
-        await webRTC.handleVideoOffer({ offer }, roomIdRef.current);
+        // The offer can arrive before the room state has committed, so trust the
+        // room id the server relayed with it instead of the local ref.
+        await webRTC.handleVideoOffer({ offer }, offerRoomId || roomIdRef.current);
       } catch (error) {
         console.error('Video offer failed:', error);
         webRTC.setVideoError('Could not accept the video call. Please try Next.');

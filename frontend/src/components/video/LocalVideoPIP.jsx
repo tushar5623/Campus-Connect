@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React from 'react';
 import { VideoOff } from 'lucide-react';
 
 // Bug #3 Fix: Use a callback ref instead of watching attachLocalStream (a stable function
