@@ -65,6 +65,8 @@ export const VideoChatRoom = ({
           remoteVideoRef={webRTC.remoteVideoRef}
           isRemoteStreamReady={webRTC.isRemoteStreamReady}
           attachRemoteStream={webRTC.attachRemoteStream}
+          needsAudioUnlock={webRTC.needsAudioUnlock}
+          onEnableAudio={webRTC.enableRemoteAudio}
         />
 
         <div className="flex flex-col gap-4">

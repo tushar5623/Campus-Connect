@@ -57,6 +57,7 @@ export const useWebRTC = () => {
   const [isMicOn, setIsMicOn] = useState(true);
   const [isCameraOn, setIsCameraOn] = useState(true);
   const [isRemoteStreamReady, setIsRemoteStreamReady] = useState(false);
+  const [needsAudioUnlock, setNeedsAudioUnlock] = useState(false);
   const [videoError, setVideoError] = useState('');
 
   const localVideoRef = useRef(null);
@@ -74,16 +75,47 @@ export const useWebRTC = () => {
 
   // ─── Stream Attachment ───────────────────────────────────────────────────────
 
+  // A <video> element is the audio sink for the stream attached to it: `muted`
+  // on the element silences the remote audio track as well, which is why the
+  // stranger must never be played through a muted element. Autoplay policies can
+  // still refuse audible playback without a fresh user gesture, so try unmuted
+  // first and fall back to muted playback plus a one-tap unlock.
+  const playRemoteElement = (element) => {
+    if (!element) return;
+    element.muted = false;
+    element
+      .play()
+      .then(() => setNeedsAudioUnlock(false))
+      .catch((error) => {
+        if (error?.name !== 'NotAllowedError') {
+          console.warn('[WebRTC] remote video play() rejected:', error);
+          return;
+        }
+        // Audible autoplay blocked: keep the picture, ask for one tap for sound.
+        console.warn('[WebRTC] audible autoplay blocked — waiting for a tap to unmute.');
+        element.muted = true;
+        setNeedsAudioUnlock(true);
+        element.play?.().catch((mutedError) => {
+          console.warn('[WebRTC] muted remote video play() rejected:', mutedError);
+        });
+      });
+  };
+
+  const playLocalElement = (element) => {
+    if (!element) return;
+    // Always muted: the local preview must never echo your own mic back at you.
+    element.muted = true;
+    element.play?.().catch((e) => console.warn('[WebRTC] local video play() rejected:', e));
+  };
+
   // Retry via rAF until the video DOM ref is mounted, then set srcObject.
   // Handles the race where attach*Stream() is called before VideoChatRoom mounts.
-  const attachStreamWhenReady = (videoRefHolder, stream, retries = 40) => {
+  const attachStreamWhenReady = (videoRefHolder, stream, applyStream, retries = 40) => {
     if (!stream) return;
     const attempt = (remaining) => {
       if (videoRefHolder.current) {
         videoRefHolder.current.srcObject = stream;
-        videoRefHolder.current
-          .play()
-          .catch((err) => console.warn('[WebRTC] video.play() rejected:', err));
+        applyStream(videoRefHolder.current);
         return;
       }
       if (remaining <= 0) {
@@ -99,11 +131,9 @@ export const useWebRTC = () => {
     if (!stream) return;
     if (localVideoRef.current) {
       localVideoRef.current.srcObject = stream;
-      localVideoRef.current.play?.().catch((e) =>
-        console.warn('[WebRTC] local video play() rejected:', e)
-      );
+      playLocalElement(localVideoRef.current);
     } else {
-      attachStreamWhenReady(localVideoRef, stream);
+      attachStreamWhenReady(localVideoRef, stream, playLocalElement);
     }
   };
 
@@ -111,12 +141,24 @@ export const useWebRTC = () => {
     if (!stream) return;
     if (remoteVideoRef.current) {
       remoteVideoRef.current.srcObject = stream;
-      remoteVideoRef.current.play?.().catch((e) =>
-        console.warn('[WebRTC] remote video play() rejected:', e)
-      );
+      playRemoteElement(remoteVideoRef.current);
     } else {
-      attachStreamWhenReady(remoteVideoRef, stream);
+      attachStreamWhenReady(remoteVideoRef, stream, playRemoteElement);
     }
+  };
+
+  // Called from the "Tap to enable sound" button when the browser blocked
+  // audible autoplay. Runs inside the user gesture, so unmuting is allowed.
+  const enableRemoteAudio = () => {
+    const element = remoteVideoRef.current;
+    if (!element) return;
+    element.muted = false;
+    element.play?.().catch((error) => {
+      console.warn('[WebRTC] enableRemoteAudio play() rejected:', error);
+      element.muted = true;
+      return;
+    });
+    setNeedsAudioUnlock(false);
   };
 
   // ─── Camera Acquisition ──────────────────────────────────────────────────────
@@ -218,6 +260,7 @@ export const useWebRTC = () => {
       peerConnectionRef.current = null;
     }
     setIsRemoteStreamReady(false);
+    setNeedsAudioUnlock(false);
     if (remoteVideoRef.current) {
       remoteVideoRef.current.srcObject = null;
     }
@@ -386,6 +429,8 @@ export const useWebRTC = () => {
     isMicOn,
     isCameraOn,
     isRemoteStreamReady,
+    needsAudioUnlock,
+    enableRemoteAudio,
     videoError,
     setVideoError,
     ensureLocalStream,
